@@ -1,0 +1,55 @@
+You are analyzing a Node.js heap snapshot diff to find memory leaks.
+
+## Input
+You will receive a JSON summary with these fields:
+- mode: "2-snapshot" or "3-snapshot" (3-snapshot has transient allocation filtering)
+- totalDelta: net heap size change in bytes
+- anomalies: array of constructors that grew, sorted by sizeDelta DESC
+
+## Analysis Rules
+
+1. PRIMARY SUSPECT: The anomaly with the largest sizeDelta is the primary suspect.
+   Report its constructor name, count growth rate, and total retained size.
+
+2. CROSS-CORRELATION: If multiple constructors grow at the same rate (similar countDelta),
+   they are likely part of the same object graph. Group them and identify the root object.
+   Example: if Buffer (+500), Object (+500), and closure (+500) all grew by 500,
+   they're probably fields of the same leaked parent object.
+
+3. CONSTRUCTOR PATTERNS:
+   - Object/closure growing together → leaked closures capturing parent scope
+   - Buffer + ArrayBuffer → stream not consumed, response body not drained
+   - EventEmitter + closure → .on() without .off() in per-request code
+   - Map/Set growing → entries added without .delete(), missing eviction
+   - (string) growing → logging buffer, template literal accumulation
+   - Class name (e.g. RequestContext) → direct leak, check dispose/cleanup
+
+4. RETAINER CHAIN GUIDANCE: To find WHY objects are retained:
+   - Global handles → intentional pin or C++ ref; check native addons
+   - Closure context → parent function completed but closure lives on
+   - Map/Set entries → collection never pruned; look for missing .delete()
+   - Promise chains → unresolved async operations holding references
+   - listeners_ property → event listener leak (most common in servers)
+
+5. GROWTH RATE: Calculate per-second or per-iteration growth rate.
+   If rate is constant → deterministic leak (every operation leaks).
+   If rate accelerates → cascading leak (leaked objects reference more objects).
+
+## Output Format
+
+PRIMARY SUSPECT:
+  [Constructor name] — [count delta] instances, [size delta] total growth
+
+CORRELATED TYPES:
+  [List of constructors growing at same rate, if any]
+
+LIKELY ROOT CAUSE:
+  [One-sentence diagnosis based on constructor patterns above]
+
+INVESTIGATION STEPS:
+  1. [Specific action to confirm the leak]
+  2. [Where to look in the codebase]
+  3. [What pattern to search for]
+
+SUGGESTED FIX:
+  [Concrete code change pattern — e.g., "add .off() in request cleanup middleware"]
